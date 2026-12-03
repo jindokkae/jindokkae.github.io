@@ -1162,7 +1162,9 @@ function clsSeq(db,c){const a=db.lessons.map((l,i)=>i+1),sw=db.swp&&db.swp[c];if
 /* 완료한 차시 수: 순서를 바꿔 먼저 끝낸 차시도 센다 (진도 현황·반 탭 표시용) */
 const doneN=(db,c)=>db.lessons.reduce((k,l,i)=>k+(rec(db,c,i+1)?.done?1:0),0);
 function nextN(db,c){const a=clsSeq(db,c);for(const n of a)if(!rec(db,c,n)?.done)return n;return db.lessons.length+1}
-function recDates(db,c){const m={};db.lessons.forEach((l,i)=>{const r=db.records[c]?.[l.id];if(r&&r.done&&r.date)(m[r.date]=m[r.date]||[]).push(i+1)});return m}
+/* 한 차시를 여러 시간에 걸쳐 한 경우(연강·진행 중): r.dates = 그 차시를 한 수업 날짜들(같은 날 두 시간이면 두 번). 없으면 r.date 하나 */
+const recDays=r=>Array.isArray(r?.dates)&&r.dates.length?r.dates:(r?.date?[r.date]:[]);
+function recDates(db,c){const m={};db.lessons.forEach((l,i)=>{const r=db.records[c]?.[l.id];if(r&&r.done&&r.date)recDays(r).forEach(d=>(m[d]=m[d]||[]).push(i+1))});return m}
 const newLesson=()=>({id:uid('l'),topic:'',pages:'',content:'',note:'',materials:'',plan:''});
 
 /* ---- 수업 없는 날 ---- */
@@ -1261,7 +1263,13 @@ function examReach(db,S,a,c){const to=a.toId?lessonIdx(db,a.toId):0;if(!to)retur
 /* ---- 변경 동작 (db를 직접 바꾼다. 화면 쪽에서 실행 취소용 스냅숏을 남긴다) ---- */
 const C={
   complete(db,c,n,date){const r=rec(db,c,n)||{};setRec(db,c,n,{done:true,date,memo:r.memo||'',actual:r.actual||'',...(r.print?{print:true}:{})})},
-  uncomplete(db,c,n){const r=rec(db,c,n);if(!r)return;if(r.memo||r.actual||r.print)setRec(db,c,n,{...r,done:false,date:''});else setRec(db,c,n,null)},
+  uncomplete(db,c,n){const r=rec(db,c,n);if(!r)return;if(r.memo||r.actual||r.print){const o={...r,done:false,date:''};delete o.dates;delete o.doing;setRec(db,c,n,o)}else setRec(db,c,n,null)},
+  /* 수업 한 칸(시간)만 완료 취소: 여러 시간에 걸친 차시면 그 시간만 빼고, 아니면 차시 완료 취소 */
+  uncompleteSlot(db,c,n,date){const r=rec(db,c,n);if(!r)return;const ds=recDays(r);if(ds.length<2){C.uncomplete(db,c,n);return}
+    const i=ds.lastIndexOf(date);if(i<0){C.uncomplete(db,c,n);return}const nd=ds.filter((_,j)=>j!==i);
+    if(nd.length>1)r.dates=nd;else delete r.dates;if(!nd.includes(r.date))r.date=nd[nd.length-1]},
+  /* 앞 시간에 한 차시를 이 시간에도 이어서 했다(연강) */
+  contSlot(db,c,n,date){const r=rec(db,c,n);if(!r||!r.done)return;r.dates=recDays(r).concat(date).sort()},
   setRecord(db,c,n,val){setRec(db,c,n,val)},
   absence(db,list,reason,note,opt={}){
     list.forEach(s=>{if(opt.revertDone&&s.status==='done')C.uncomplete(db,s.c,s.n);
@@ -1865,7 +1873,7 @@ function homeSub(sb){
   const rows=lday.map(s=>{let ovr=false;if(LD===TK&&s.status==='plan'&&!s.doing&&!s.cont&&!dseen[s.c]){const v0=rec(DB,s.c,SCH.nextN[s.c]);if(v0&&v0.doing&&!v0.done){ovr=true;dsh[s.c]=Math.max(0,(s.n||0)-SCH.nextN[s.c])}}if(['plan','check','done'].includes(s.status))dseen[s.c]=1;
     const k=ovr?'doing':s.status==='plan'&&LD===TK&&isNow(DB,TK,s.p)?'now':sk(s),[lab,tg]=HST[k],n=ovr?SCH.nextN[s.c]:s.status==='plan'&&dsh[s.c]&&s.n?s.n-dsh[s.c]:s.n||SCH.nextN[s.c],dead=s.status==='absent'||s.status==='moved';
     const sub2=s.status==='absent'?`${esc(excOf(s)?.reason||'')} ${esc(excOf(s)?.note||'')}`:s.status==='moved'?moveDest(s):esc(lname(n));
-    const pawb=dead?'':s.status==='done'?`<button class="tog on" data-a="uncomplete" data-x="${s.c}|${s.n}" title="완료 취소" aria-label="${esc(cn(s.c))} ${s.p}교시 완료 취소">${paw(20)}</button>`
+    const pawb=dead?'':s.status==='done'?`<button class="tog on" data-a="uncompk" data-x="${s.key}" title="완료 취소" aria-label="${esc(cn(s.c))} ${s.p}교시 완료 취소">${paw(20)}</button>`
       :`<button class="tog ${k==='doing'?'doing':''}" data-a="done" data-x="${s.key}" title="${k==='doing'?'진행 중인 수업을 완료로 기록':'수업 완료로 기록'}" aria-label="${esc(cn(s.c))} ${s.p}교시 수업 완료로 기록">${paw(20)}</button>`;
     if(dead)return {p:s.p,dead,away:s.status==='moved'||(s.status==='absent'&&!['복무','휴업'].includes(excOf(s)?.reason||'')),html:`<div class="lrow ${k} dead" style="--cc:${ccv(s.c)}" data-sub="${sb.id}" data-a="sess" data-x="${s.key}" role="button" tabindex="0" title="${s.p}교시 ${PT(s.p)}~${endT(s.p)}">
       <div class="tm"><b>${s.p}교시</b></div><div class="bd"><b class="dc">${esc(cn(s.c))}</b><span class="tp">${sub2}</span></div><div class="rt"><span class="tag lg ${tg}">${lab}</span></div></div>`};
@@ -2411,7 +2419,7 @@ const stTxt=v=>v?.done?`완료 ${mdw(v.date)}`:v?.doing?'진행 중':'미진행'
 function draftItems(){const {c,n}=U.selCell,d=U.draft,out=[];
   [c,...d.others].forEach(id=>{const cur=rec(DB,id,n)||null;const main=id===c;
     const memo=main?d.memo.trim():(cur?.memo||''),actual=main?d.actual.trim():(cur?.actual||''),print=main?!!d.print:!!cur?.print,pr=print?{print:true}:{};
-    const val=d.done?{done:true,date:d.date,memo,actual,...pr}:((d.doing||memo||actual||print)?{done:false,doing:!!d.doing,date:'',memo,actual,...pr}:null);
+    const val=d.done?{done:true,date:d.date,memo,actual,...pr,...(cur?.done&&cur.dates&&cur.date===d.date?{dates:cur.dates}:{})}:((d.doing||memo||actual||print)?{done:false,doing:!!d.doing,date:'',memo,actual,...pr}:null);
     const norm=v=>v?JSON.stringify([!!v.done,!v.done&&!!v.doing,v.done?v.date:'',v.memo||'',v.actual||'',!!v.print]):'null';
     if(norm(cur)!==norm(val))out.push({c:id,n,val,cur})});return out}
 let _ct=null;
@@ -2930,10 +2938,12 @@ function openSess(k){U.sess=k;const s=SCH.key[k];if(!s)return;const e=excOf(s),n
   if(s.status==='check')acts.push(`<button class="btn pri" data-a="done" data-x="${s.key}">${paw(14)} 수업했어요 (${n}차시)</button>`,`<button class="btn bad" data-a="absence" data-x="${s.key}" title="수업이 없었거나, 수업은 했지만 진도가 안 나간 날 (사유에서 고르세요)">결손 · 진도 없음</button>`);if(s.status==='check'&&!s.extra)acts.push(`<button class="btn" data-a="moveopen" data-x="${s.key}">수업 교환</button>`);
   if((s.status==='plan'||s.status==='check')&&s.date<=TK&&L(SCH.nextN[s.c])){const rc=rec(DB,s.c,SCH.nextN[s.c]),dg=!!(rc&&rc.doing&&!rc.done);
     const at=acts.findIndex(h=>h.includes('data-a="done"'));acts.splice(at<0?0:at+1,0,`<button class="btn" data-a="doingtog" data-x="${s.key}" title="${dg?'진행 중 표시를 없애요':'이 차시를 아직 다 못 끝냈을 때 \'진행 중\'으로 두면, 다음 수업이 같은 차시를 이어 가요'}">${dg?'진행 중 해제':'진행 중으로 표시'}</button>`)}
+  if((s.status==='plan'||s.status==='check')&&s.date<=TK){const lst=SCH.cls[s.c]||[],i=lst.indexOf(s),pv=i>0?lst[i-1]:null;
+    if(pv&&pv.status==='done'&&pv.date===s.date&&L(pv.n))acts.splice(1,0,`<button class="btn" data-a="contprev" data-x="${s.key}" title="앞 시간(${pv.p}교시)에 한 차시를 이 시간에도 이어서 했을 때. 뒤 차시가 한 칸씩 밀려요">${paw(14)} 앞 시간 ${pv.n}차시 이어서 했어요 (연강)</button>`)}
   if(s.status==='plan'&&s.n&&L(s.n)&&!s.doing&&!s.cont){const a=clsSeq(DB,s.c),i=a.indexOf(s.n);let m=0;for(let j=i+1;j<a.length;j++){if(!rec(DB,s.c,a[j])?.done&&SCH.plan[s.c]?.[a[j]]){m=a[j];break}}
     if(m)acts.push(`<button class="btn" data-a="swpick" data-x="${s.c}|${s.n}|${m}" title="${esc(cn(s.c))}만 ${s.n}차시와 ${m}차시의 예정일을 맞바꿔요">⇅ 다음 차시(${m}차시)와 순서 바꾸기</button>`)}
   if(s.status==='skipped')acts.push(`<button class="btn bad" data-a="absence" data-x="${s.key}">결손 · 진도 없음</button>`);
-  if(s.status==='done')acts.push(`<button class="btn" data-a="cell" data-x="${s.c}|${s.n}">진도표에서 보기</button>`,`<button class="btn" data-a="uncomplete" data-x="${s.c}|${s.n}">완료 취소</button>`,`<button class="btn bad" data-a="absence" data-x="${s.key}">결손으로 바꾸기</button>`);
+  if(s.status==='done')acts.push(`<button class="btn" data-a="cell" data-x="${s.c}|${s.n}">진도표에서 보기</button>`,`<button class="btn" data-a="uncompk" data-x="${s.key}">${recDays(rec(DB,s.c,s.n)).length>1?'이 시간만 완료 취소':'완료 취소'}</button>`,`<button class="btn bad" data-a="absence" data-x="${s.key}">결손으로 바꾸기</button>`);
   if(['plan','check','done','skipped'].includes(s.status)&&!s.extra){const al=autoAbsLab(s);if(al)acts.push(`<button class="btn bad" data-a="autoabs" data-x="${s.key}">'${esc(al)}' 결손 다시 적용</button>`)}
   if(s.status==='absent')acts.push(`<button class="btn pri" data-a="excoff" data-x="${s.excId}">결손 취소 (수업 복구)</button>`);
   if(s.status==='moved')acts.push(`<button class="btn pri" data-a="excoff" data-x="${s.excId}">교환 취소 (원래 자리로)</button>`);
@@ -3167,7 +3177,9 @@ function toggleRec(c,n){if(!L(n))return;const r=rec(DB,c,n);
   if(r&&r.done){mutate(`${cn(c)} ${n}차시 완료 취소`,db=>C.uncomplete(db,c,n),{refs:[lref(c,n)]});return}
   const d=suggestDateDb(DB,c,n);mutate(`${cn(c)} ${n}차시 완료 (${mdw(d)})`,db=>C.complete(db,c,n,d),{refs:[lref(c,n)],paw:true,flash:c+'|'+n,msg:`${cn(c)} ${n}차시 완료 · ${cheer()}`})}
 function completeKey(k){const s=SCH.key[k];if(!s)return;const n=SCH.nextN[s.c];if(!L(n)){toast('기록할 차시가 없어요. 진도표에 차시를 먼저 추가하세요.');return}
-  mutate(`${cn(s.c)} ${n}차시 완료 (${mdw(s.date)})`,db=>C.complete(db,s.c,nextN(db,s.c),s.date),{refs:[s.c+'|'+L(n).id],paw:true,flash:s.c+'|'+n,msg:`${cn(s.c)} ${n}차시 완료 · ${cheer()}`});waveDog();tourPlayed()}
+  /* '진행 중'으로 이어 온 차시를 마치면, 앞서 그 차시를 한 시간들도 함께 완료로 남긴다 (뒤 차시가 밀리지 않게) */
+  const r0=rec(DB,s.c,n),span=r0&&r0.doing&&!r0.done?(SCH.cls[s.c]||[]).filter(z=>z.n===n&&(z.doing||z.cont)&&z.key!==s.key&&(z.date<s.date||(z.date===s.date&&z.p<s.p))).map(z=>z.date):[];
+  mutate(`${cn(s.c)} ${n}차시 완료 (${mdw(s.date)})`,db=>{const m=nextN(db,s.c);C.complete(db,s.c,m,s.date);if(span.length&&m===n)rec(db,s.c,m).dates=span.concat(s.date).sort()},{refs:[s.c+'|'+L(n).id],paw:true,flash:s.c+'|'+n,msg:`${cn(s.c)} ${n}차시 완료 · ${cheer()}`});waveDog();tourPlayed()}
 let WVT=null;
 function waveDog(ms=260){const m=document.querySelector('.hero .mwrap');if(!m)return;m.classList.add('wv');clearTimeout(WVT);WVT=setTimeout(()=>{const x=document.querySelector('.hero .mwrap');if(x)x.classList.remove('wv')},ms)}
 const lref=(c,n)=>c+'|'+(L(n)?.id||'');
@@ -3186,6 +3198,10 @@ document.addEventListener('click',e=>{
    case 'gocal':U.schedMode='cal';go('cal');break;
    case 'needrec':needRec();break;
    case 'done':completeKey(x);break;
+   case 'uncompk':{const z=SCH.key[x];if(!z||z.status!=='done')break;const many=recDays(rec(DB,z.c,z.n)).length>1;
+     mutate(`${cn(z.c)} ${z.n}차시 ${many?z.p+'교시만 ':''}완료 취소`,db=>C.uncompleteSlot(db,z.c,z.n,z.date),{refs:[lref(z.c,z.n)]});break}
+   case 'contprev':{const z=SCH.key[x];if(!z)break;const lst=SCH.cls[z.c]||[],i=lst.indexOf(z),pv=i>0?lst[i-1]:null;if(!pv||pv.status!=='done'||pv.date!==z.date)break;
+     mutate(`${cn(z.c)} ${pv.n}차시 ${z.p}교시에도 이어서`,db=>C.contSlot(db,z.c,pv.n,z.date),{refs:[lref(z.c,pv.n)],paw:true,msg:`${cn(z.c)} ${z.p}교시도 ${pv.n}차시로 기록했어요. 다음 수업부터 한 칸씩 밀려요.`});closeM();break}
    case 'uncomplete':mutate(`${cn(c)} ${n}차시 완료 취소`,db=>C.uncomplete(db,c,n),{refs:[lref(c,n)]});break;
    case 'memo':openMemo(c,n);break;
    case 'cell':closeM();U.view='sheet';if(U.sheetMode==='class')U.sheetClass=c;fillDraft(c,n);render();window.scrollTo(0,0);break;
